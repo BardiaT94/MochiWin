@@ -1064,6 +1064,9 @@ impl App {
                 }
                 }
             }
+            // Windows brings forward only a window that isn't minimised.
+            #[cfg(windows)]
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
     }

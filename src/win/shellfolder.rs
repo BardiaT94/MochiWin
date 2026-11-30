@@ -149,3 +149,34 @@ pub fn unset_default() -> Result<String, String> {
     tell_shell();
     Ok("Explorer opens folders again".into())
 }
+
+/// The file in folder `dir` written in the last five minutes, the newest when several
+/// were: what a browser's "Show in folder" for a download means, which Windows hands
+/// to the default file manager as the folder alone. Downloads still running, hidden
+/// files and folders are passed over.
+pub fn fresh_file(dir: &Path) -> Option<PathBuf> {
+    use std::os::windows::fs::MetadataExt as _;
+    const HIDDEN: u32 = 0x2;
+    const SYSTEM: u32 = 0x4;
+    if !dir.is_dir() {
+        return None;
+    }
+    let now = std::time::SystemTime::now();
+    let recent = |t: std::time::SystemTime| match now.duration_since(t) {
+        Ok(age) => age.as_secs() < 300,
+        Err(e) => e.duration().as_secs() < 60,
+    };
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            let name = e.file_name().to_string_lossy().to_lowercase();
+            let partial = [".crdownload", ".part", ".partial", ".download", ".tmp"].iter().any(|x| name.ends_with(x));
+            let skip = !m.is_file() || m.file_attributes() & (HIDDEN | SYSTEM) != 0 || name.starts_with('.') || partial;
+            let t = m.modified().ok()?;
+            (!skip && recent(t)).then(|| (t, e.path()))
+        })
+        .max_by_key(|(t, _)| *t)
+        .map(|(_, p)| p)
+}

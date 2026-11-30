@@ -10,10 +10,10 @@ use std::os::unix::net::{UnixListener, UnixStream};
 /// The socket a running window listens on for later launches.
 #[cfg(unix)]
 pub type Listener = UnixListener;
-/// Windows: no single-instance socket yet (a named pipe comes in a later stage); every
-/// launch opens its own window.
+/// Windows: the first instance of a named pipe, made with FILE_FLAG_FIRST_PIPE_INSTANCE,
+/// so a second Mochi of this user and session can't make it and hands its folders over.
 #[cfg(windows)]
-pub enum Listener {}
+pub struct Listener(isize);
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -31,7 +31,15 @@ pub enum Request {
     Properties(Vec<PathBuf>),
 }
 
+/// Windows: a pipe named for the user and the logon session (pipes are machine-wide).
+#[cfg(windows)]
+pub fn socket_path() -> PathBuf {
+    let part = |k: &str| std::env::var(k).unwrap_or_default().chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect::<String>();
+    PathBuf::from(format!(r"\\.\pipe\{}-{}-{}-{}", crate::mochi::BIN, part("USERDOMAIN"), part("USERNAME"), part("SESSIONNAME")))
+}
+
 /// The socket for this session (one per display, so two sessions of one user are apart).
+#[cfg(unix)]
 pub fn socket_path() -> PathBuf {
     let uid = unsafe { crate::compat::sys::getuid() };
     let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
@@ -62,10 +70,41 @@ pub fn encode(r: &Request) -> Vec<u8> {
     msg
 }
 
-/// Hand `r` to the Maia listening at `sock`. True when it took it.
+/// Hand `r` to the Mochi listening at the pipe `sock`: the message's length, the message,
+/// and "ok" back. The window may come forward: Windows lets only the app the user just
+/// clicked take the foreground, and this launch passes that on.
 #[cfg(windows)]
-pub fn forward(_sock: &Path, _r: &Request) -> bool {
-    false
+pub fn forward(sock: &Path, r: &Request) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    let at = std::time::Instant::now();
+    let mut pipe = loop {
+        match std::fs::OpenOptions::new().read(true).write(true).open(sock) {
+            Ok(p) => break p,
+            // Every instance busy with another launch: the next is made at once.
+            Err(e) if e.raw_os_error() == Some(231) && at.elapsed() < Duration::from_secs(2) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => return false,
+        }
+    };
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    let msg = encode(r);
+    let mut out = (msg.len() as u32).to_le_bytes().to_vec();
+    out.extend(msg);
+    if pipe.write_all(&out).is_err() {
+        return false;
+    }
+    let mut reply = [0u8; 2];
+    pipe.read_exact(&mut reply).is_ok() && &reply == b"ok"
+}
+
+#[cfg(windows)]
+fn new_instance(sock: &Path, first: bool) -> Option<isize> {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
+    use windows_sys::Win32::System::Pipes::{CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT};
+    let name = crate::compat::win::wide(sock);
+    let open = PIPE_ACCESS_DUPLEX | if first { FILE_FLAG_FIRST_PIPE_INSTANCE } else { 0 };
+    let h = unsafe { CreateNamedPipeW(name.as_ptr(), open, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, PIPE_UNLIMITED_INSTANCES, 4096, 4096, 0, std::ptr::null()) };
+    (h != INVALID_HANDLE_VALUE && !h.is_null()).then_some(h as isize)
 }
 
 /// Hand `r` to the Maia listening at `sock`. True when it took it.
@@ -82,11 +121,11 @@ pub fn forward(sock: &Path, r: &Request) -> bool {
     s.read_exact(&mut reply).is_ok() && &reply == b"ok"
 }
 
-/// Become the listening instance at `sock`: a socket nobody answers on is left over from
-/// a crash and is replaced. None when another Maia already listens there.
+/// Become the listening instance at `sock`. None when another Mochi already listens
+/// there (a pipe goes with the process that made it, so nothing is left after a crash).
 #[cfg(windows)]
-pub fn claim_at(_sock: &Path) -> Option<Listener> {
-    None
+pub fn claim_at(sock: &Path) -> Option<Listener> {
+    new_instance(sock, true).map(Listener)
 }
 
 #[cfg(unix)]
@@ -137,10 +176,51 @@ pub fn parse(msg: &[u8]) -> Option<Request> {
     }
 }
 
-/// Answer later launches on a worker thread until the listener goes away.
+/// Answer later launches on a worker thread. The next instance is made before a launch
+/// is answered, so there is always one to connect to; each launch is read on a thread of
+/// its own, so one that never finishes holds nothing up.
 #[cfg(windows)]
-pub fn serve(listener: Listener, _tx: Sender<Request>, _wake: impl Fn() + Send + 'static) {
-    match listener {}
+pub fn serve(listener: Listener, tx: Sender<Request>, wake: impl Fn() + Send + 'static) {
+    use std::os::windows::io::FromRawHandle as _;
+    use windows_sys::Win32::Foundation::ERROR_PIPE_CONNECTED;
+    use windows_sys::Win32::System::Pipes::ConnectNamedPipe;
+    let sock = socket_path();
+    let wake = std::sync::Arc::new(std::sync::Mutex::new(wake));
+    std::thread::spawn(move || {
+        let mut h = listener.0;
+        loop {
+            let ok = unsafe { ConnectNamedPipe(h as _, std::ptr::null_mut()) } != 0 || unsafe { windows_sys::Win32::Foundation::GetLastError() } == ERROR_PIPE_CONNECTED;
+            let Some(next) = new_instance(&sock, false) else { return };
+            let mut pipe = unsafe { std::fs::File::from_raw_handle(h as _) };
+            h = next;
+            if !ok {
+                continue;
+            }
+            let (tx, wake) = (tx.clone(), wake.clone());
+            std::thread::spawn(move || {
+                let mut len = [0u8; 4];
+                if pipe.read_exact(&mut len).is_err() {
+                    return;
+                }
+                let n = u32::from_le_bytes(len) as usize;
+                if n > 1 << 20 {
+                    return;
+                }
+                let mut msg = vec![0u8; n];
+                if pipe.read_exact(&mut msg).is_err() {
+                    return;
+                }
+                if let Some(r) = parse(&msg) {
+                    if tx.send(r).is_ok() {
+                        (wake.lock().unwrap_or_else(|e| e.into_inner()))();
+                        let _ = pipe.write_all(b"ok");
+                        // Until the launch has read it: the handle closes next.
+                        let _ = pipe.sync_all();
+                    }
+                }
+            });
+        }
+    });
 }
 
 #[cfg(unix)]

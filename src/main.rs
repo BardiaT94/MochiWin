@@ -332,6 +332,10 @@ fn main() {
             }
         }
     }
+    // Windows: "Show in folder" in a browser reaches Mochi as the folder alone; a file
+    // that just landed there is what it asked to show, so it comes selected.
+    #[cfg(windows)]
+    let paths: Vec<PathBuf> = paths.into_iter().map(|p| shellfolder::fresh_file(&p).unwrap_or(p)).collect();
     // A launch that isn't asking for its own window hands its folders to the open one.
     // Mochi: a launch without folders (the app launcher) always opens a window of its
     // own; only folders sent by other apps may join an open window.
