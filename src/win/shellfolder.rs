@@ -21,7 +21,7 @@ fn w(s: &str) -> Vec<u16> {
 }
 
 /// A string value (`None`: the key's default value), or None when it isn't there.
-fn get(key: &str, name: Option<&str>) -> Option<String> {
+pub(crate) fn get(key: &str, name: Option<&str>) -> Option<String> {
     let k = w(key);
     let n = name.map(w);
     let np = n.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
@@ -39,7 +39,7 @@ fn get(key: &str, name: Option<&str>) -> Option<String> {
 }
 
 /// Writes a string value, making the key if needed.
-fn set(key: &str, name: Option<&str>, value: &str) -> Result<(), String> {
+pub(crate) fn set(key: &str, name: Option<&str>, value: &str) -> Result<(), String> {
     let k = w(key);
     let mut h: HKEY = std::ptr::null_mut();
     let r = unsafe { RegCreateKeyExW(HKEY_CURRENT_USER, k.as_ptr(), 0, std::ptr::null(), REG_OPTION_NON_VOLATILE, KEY_READ | KEY_WRITE, std::ptr::null(), &mut h, std::ptr::null_mut()) };

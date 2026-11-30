@@ -3730,6 +3730,13 @@ impl App {
 
     /// Start a copy/move, asking about conflicts first.
     pub fn begin_transfer(&mut self, srcs: Vec<PathBuf>, dest: PathBuf, mv: bool) {
+        // Windows: C:\Windows\Fonts takes only an administrator's copy; fonts pasted or
+        // dropped into a fonts folder are installed for this user instead, as Explorer does.
+        #[cfg(windows)]
+        if crate::winfonts::is_fonts_dir(&dest) && crate::fontview::all_installable(&srcs) {
+            crate::fontview::start_install_many(self, srcs);
+            return;
+        }
         // Into an archive: a job that rewrites it.
         if crate::archive::split(&dest).is_some() && !dest.is_dir() {
             crate::archwrite::add(self, srcs, &dest, mv);

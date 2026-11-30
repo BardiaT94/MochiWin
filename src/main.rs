@@ -171,6 +171,9 @@ mod assoc;
 #[path = "win/shellfolder.rs"]
 mod shellfolder;
 #[cfg(windows)]
+#[path = "win/fonts.rs"]
+mod winfonts;
+#[cfg(windows)]
 #[path = "win/ziptool.rs"]
 mod ziptool;
 #[cfg_attr(not(target_os = "linux"), path = "win/wlclip.rs")]

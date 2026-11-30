@@ -39,6 +39,8 @@ pub enum Act {
     TagPlace(TagAct, String, u64),
     /// Mochi: choose these folders' colour and symbol.
     FolderLook,
+    /// Mochi: install these font files.
+    InstallFonts,
     None,
 }
 
@@ -454,6 +456,14 @@ pub fn build(app: &mut App, panel: u64, pos: Pos2, background: bool) -> Popup {
         }
         if !in_trash && ents.iter().any(|e| !app.shelf.has(&e.0)) {
             items.push(Item::labeled(Cmd::AddToShelf, "Add to Shelf"));
+        }
+        // Mochi: font files installed for every app, several at once.
+        if !in_trash && t.archive.is_none() {
+            let paths: Vec<PathBuf> = ents.iter().map(|e| e.0.clone()).collect();
+            if crate::fontview::all_installable(&paths) {
+                let label = if paths.len() == 1 { "Install Font".to_string() } else { format!("Install {} Fonts", paths.len()) };
+                items.push(Item { id: "install_fonts".into(), label, act: Act::InstallFonts, children: vec![] });
+            }
         }
         // Mochi: a folder's own colour and symbol.
         if all_dirs && !in_trash {
@@ -1039,6 +1049,10 @@ pub fn draw(app: &mut App, ctx: &egui::Context, st: &mut CtxState) -> bool {
                 let label = format!("{} {} {tag}", if on { "Untag" } else { "Tag" }, what_tagged(&paths));
                 let how = if on { crate::tags::How::Remove(tag) } else { crate::tags::How::Add(tag) };
                 crate::tags::start(app, crate::tags::Job::Edit(paths, how), crate::tags::Record::New(label));
+            }
+            Act::InstallFonts => {
+                let paths = st.targets.clone();
+                crate::fontview::start_install_many(app, paths);
             }
             Act::FolderLook => {
                 let paths: Vec<PathBuf> = st.targets.iter().filter(|p| p.is_dir()).cloned().collect();
