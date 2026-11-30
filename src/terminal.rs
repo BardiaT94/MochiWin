@@ -771,6 +771,10 @@ pub fn new_shell(app: &mut App) {
     // Mochi: the login shell, as kitty starts it, told where it runs (for its greeting).
     let mut cmd = Command::new(crate::mochi::login_shell());
     cmd.current_dir(&dir).env("TERM_PROGRAM", "Mochi");
+    // A Mochi started from Windows Terminal is not one: programs that see WT_SESSION set
+    // Persian and Arabic in visual order themselves (Claude Code does), and the pane,
+    // which orders them too, showed every word backwards.
+    cmd.env_remove("WT_SESSION").env_remove("WT_PROFILE_ID");
     #[cfg(windows)]
     win_shell(&mut cmd);
     let (cols, rows) = app.terminal.size;
