@@ -14933,3 +14933,15 @@ fn search_finds_folders_and_ranks_whole_words() {
     assert!(t.view.iter().all(|&i| !t.entries[i as usize].is_dir));
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Persian that a program set in visual order itself (Claude Code on Windows) comes out
+/// on screen just as the same line in reading order does through the pane's own ordering.
+#[test]
+fn visual_order_text_shows_as_reading_order_text_does() {
+    use crate::mochi::{joined, visual};
+    for line in ["خوبی؟ ببین من", "ورک اسپیس های مختلف، جابجا بشه", "سلام"] {
+        let as_sent: String = line.chars().rev().collect();
+        assert_eq!(joined(&as_sent), visual(line), "{line}");
+    }
+    assert_eq!(joined("plain text"), "plain text");
+}

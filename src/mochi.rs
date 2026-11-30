@@ -663,6 +663,28 @@ pub fn visual(text: &str) -> std::borrow::Cow<'_, str> {
     out.into()
 }
 
+/// `text` that is in visual order already (a program set it so for the screen): egui
+/// sets each run of Arabic-script letters right to left, so each run goes back in
+/// reading order and comes out on screen as it was given, its letters joined.
+pub fn joined(text: &str) -> std::borrow::Cow<'_, str> {
+    let rtl = |c: char| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF) || matches!(c, '\u{200C}' | '\u{200D}');
+    if !text.chars().any(rtl) {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut run: Vec<char> = vec![];
+    for c in text.chars() {
+        if rtl(c) {
+            run.push(c);
+        } else {
+            out.extend(run.drain(..).rev());
+            out.push(c);
+        }
+    }
+    out.extend(run.drain(..).rev());
+    out.into()
+}
+
 // ------------------------------------------------------------------ older systems
 
 // glibc 2.43 gave `acosf` and `atan2f` new symbol versions, so a build made on a current

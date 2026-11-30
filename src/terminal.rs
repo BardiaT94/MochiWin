@@ -67,6 +67,11 @@ pub struct Pty {
 
 #[cfg(unix)]
 impl Pty {
+    /// Linux: Claude Code leaves right-to-left text in reading order here.
+    pub fn sends_visual_order(&self) -> bool {
+        false
+    }
+
     /// Start `cmd` as a session leader with the terminal as its controlling one.
     pub fn spawn(mut cmd: Command, cols: usize, rows: usize, ctx: egui::Context) -> std::io::Result<Pty> {
         let err = std::io::Error::last_os_error;
@@ -253,6 +258,44 @@ pub struct Pty {
     /// The prompt count when last read, and when Enter last went in.
     prompts: std::sync::atomic::AtomicU64,
     enter_at: u64,
+    /// Whether Claude Code runs in it, and when that was last looked at.
+    claude: std::sync::Mutex<Option<(std::time::Instant, bool)>>,
+}
+
+/// Mochi: whether a process named `exe` runs under process `root` (its child, or theirs).
+#[cfg(windows)]
+fn runs_under(root: u32, exe: &str) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    let mut all: Vec<(u32, u32, String)> = vec![];
+    let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut ok = unsafe { Process32FirstW(snap, &mut e) } != 0;
+    while ok {
+        let end = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+        all.push((e.th32ProcessID, e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..end])));
+        ok = unsafe { Process32NextW(snap, &mut e) } != 0;
+    }
+    unsafe { CloseHandle(snap) };
+    let mut under = vec![root];
+    let mut i = 0;
+    while i < under.len() && under.len() < 4096 {
+        let parent = under[i];
+        for (pid, ppid, name) in &all {
+            if *ppid == parent && *pid != parent && !under.contains(pid) {
+                if name.eq_ignore_ascii_case(exe) {
+                    return true;
+                }
+                under.push(*pid);
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
 #[cfg(windows)]
@@ -377,8 +420,24 @@ impl Pty {
             })?;
             Ok(())
         })();
-        let pty = Pty { hpc, process, pid: pi.dwProcessId, input, shared, prompt_file, prompts: 0.into(), enter_at: 0 };
+        let pty = Pty { hpc, process, pid: pi.dwProcessId, input, shared, prompt_file, prompts: 0.into(), enter_at: 0, claude: Default::default() };
         spawned.map(|_| pty)
+    }
+
+    /// Mochi: whether Claude Code runs under this shell. Its Windows build sets Persian and
+    /// Arabic in visual order itself (it takes every Windows terminal for one without
+    /// right-to-left support), so the pane must not order them again. Looked at once a
+    /// second at most.
+    pub fn sends_visual_order(&self) -> bool {
+        let mut c = self.claude.lock().unwrap_or_else(|e| e.into_inner());
+        match *c {
+            Some((at, v)) if at.elapsed() < std::time::Duration::from_secs(1) => v,
+            _ => {
+                let v = runs_under(self.pid, "claude.exe");
+                *c = Some((std::time::Instant::now(), v));
+                v
+            }
+        }
     }
 
     /// Send input (on the writer thread, so a full pipe never holds up the window).
@@ -1413,6 +1472,8 @@ pub fn pane(app: &mut App, ui: &mut Ui, full: Rect, above: f32) {
     // ------------------------------------------------ cells
     let ansi = crate::mochi::ansi(app.cfg.theme).unwrap_or_else(|| ansi(&pal));
     let cur_shell = pane.shells.get(pane.cur);
+    // Mochi: right-to-left text that comes in visual order already (Claude Code on Windows).
+    let visual_order = cur_shell.is_some_and(|c| c.pty.sends_visual_order());
     let sel = cur_shell.and_then(|c| c.sel).map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
     let (hits, hit_cur): (&[vt::Span], Option<usize>) = match cur_shell.and_then(|c| c.find.as_ref()).filter(|f| !f.bar.query.is_empty()) {
         Some(f) => (&f.hits, Some(f.cur)),
@@ -1455,7 +1516,8 @@ pub fn pane(app: &mut App, ui: &mut Ui, full: Rect, above: f32) {
                     if x == a {
                         let text: String = row.cells[a..b].iter().filter(|c| c.flags() & vt::SPACER == 0).map(|c| c.ch()).collect();
                         let format = egui::TextFormat { font_id: font.clone(), color: fg, ..Default::default() };
-                        let g = f.layout_job(egui::text::LayoutJob::single_section(crate::mochi::visual(&text).into_owned(), format));
+                        let shown = if visual_order { crate::mochi::joined(&text) } else { crate::mochi::visual(&text) };
+                        let g = f.layout_job(egui::text::LayoutJob::single_section(shown.into_owned(), format));
                         galleys.push((pos2(x0 + x as f32 * cw, top), g));
                     }
                     // The run after it starts on its own column again.
