@@ -3618,14 +3618,10 @@ pub fn install_fonts(ctx: &egui::Context, family: &str, mono_family: &str) {
     // Mochi: the terminal in Vazuntu Mono, which has Persian letters on the same grid as
     // its Latin ones; the monospace fonts behind it for what it lacks.
     let mut term = mono.clone();
-    let vazuntu = crate::mochi::terminal_font().and_then(|p| map_font(&p));
-    // Windows: built in when it isn't installed.
-    #[cfg(windows)]
-    let vazuntu = vazuntu.or(Some(&include_bytes!("../assets/fonts/VazuntuMono-Regular.ttf")[..]));
-    if let Some(b) = vazuntu {
-        fonts.font_data.insert("terminal".into(), FontData::from_static(b).into());
-        term.insert(0, "terminal".into());
-    }
+    // Built in for when it isn't installed.
+    let vazuntu = crate::mochi::terminal_font().and_then(|p| map_font(&p)).unwrap_or(include_bytes!("../assets/fonts/VazuntuMono-Regular.ttf"));
+    fonts.font_data.insert("terminal".into(), FontData::from_static(vazuntu).into());
+    term.insert(0, "terminal".into());
     fonts.families.insert(FontFamily::Name("terminal".into()), term);
     fonts.families.insert(FontFamily::Monospace, mono);
     ctx.set_fonts(fonts);
